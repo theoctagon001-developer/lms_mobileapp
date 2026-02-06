@@ -1,0 +1,691 @@
+import 'dart:io';
+import 'package:app_settings/app_settings.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:icons_plus/icons_plus.dart';
+import 'package:lmsv2/alerts/custom_alerts.dart';
+import 'package:lmsv2/auth/login_screen.dart';
+import 'package:provider/provider.dart';
+import 'package:http/http.dart' as http;
+import 'package:quickalert/models/quickalert_type.dart';
+import 'package:quickalert/widgets/quickalert_dialog.dart';
+import 'dart:convert';
+import '../../api/ApiConfig.dart';
+import 'package:cached_network_image/cached_network_image.dart';
+
+import '../provider/instructor_provider.dart';
+
+class ProfileScreen extends StatefulWidget {
+  const ProfileScreen({Key? key}) : super(key: key);
+
+  @override
+  State<ProfileScreen> createState() => _ProfileScreenState();
+}
+
+class _ProfileScreenState extends State<ProfileScreen> {
+  late TextEditingController _emailController;
+  late TextEditingController _passwordController;
+  bool _isLoading = false;
+
+  // Using your theme colors
+  static const Color primaryColor = Color(0xFF4361EE);
+  static const Color activeColor = Color(0xFF4CC9F0);
+  static const Color previousColor = Color(0xFF6C757D);
+  static const Color lightBackground = Color(0xFFF8F9FA);
+  static const Color textPrimary = Color(0xFF212529);
+  static const Color textSecondary = Color(0xFF6C757D);
+  static const Color successColor = Color(0xFF28A745);
+  static const Color warningColor = Color(0xFFFFC107);
+  static const Color dangerColor = Color(0xFFDC3545);
+  static const Color cardBackground = Colors.white;
+
+  @override
+  void initState() {
+    super.initState();
+    final instructor =
+        Provider.of<InstructorProvider>(context, listen: false).instructor;
+    _emailController = TextEditingController(text: instructor?.email ?? '');
+    _passwordController = TextEditingController(text: '********');
+  }
+
+  @override
+  void dispose() {
+    _emailController.dispose();
+    _passwordController.dispose();
+    super.dispose();
+  }
+
+  void _logout() async {
+    final result =
+        await CustomAlert.confirm(context, "Are you sure you want to log out?");
+
+    if (result == true) {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (context) => const Login()),
+      );
+    }
+  }
+
+  Future<void> _showEmailChangeDialog(
+      BuildContext context, String currentEmail) async {
+    final emailController = TextEditingController(text: currentEmail);
+
+    await QuickAlert.show(
+      context: context,
+      type: QuickAlertType.custom,
+      barrierDismissible: true,
+      confirmBtnText: 'Update',
+      showConfirmBtn: true,
+      showCancelBtn: true,
+      confirmBtnColor: primaryColor,
+      widget: Container(
+        width: MediaQuery.of(context).size.width * 0.8,
+        padding: EdgeInsets.symmetric(horizontal: 20),
+        child: Column(
+          children: [
+            Text('Update Email',
+                style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary)),
+            SizedBox(height: 20),
+            TextFormField(
+              controller: emailController,
+              decoration: InputDecoration(
+                labelText: 'New Email',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+              keyboardType: TextInputType.emailAddress,
+            ),
+          ],
+        ),
+      ),
+      onConfirmBtnTap: () async {
+        if (emailController.text == currentEmail) {
+          Navigator.pop(context);
+          CustomAlert.warning(context, 'No changes made');
+          return;
+        }
+
+        Navigator.pop(context);
+        await _updateEmails(emailController.text);
+      },
+    );
+  }
+
+  Future<void> _showPasswordChangeDialog(BuildContext context) async {
+    final passwordController = TextEditingController();
+    final confirmPasswordController = TextEditingController();
+
+    await QuickAlert.show(
+      context: context,
+      type: QuickAlertType.custom,
+      barrierDismissible: true,
+      confirmBtnText: 'Update',
+      showConfirmBtn: true,
+      showCancelBtn: true,
+      confirmBtnColor: primaryColor,
+      widget: Container(
+        width: MediaQuery.of(context).size.width * 0.8,
+        padding: EdgeInsets.symmetric(horizontal: 20),
+        child: Column(
+          children: [
+            Text('Change Password',
+                style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary)),
+            SizedBox(height: 20),
+            TextFormField(
+              controller: passwordController,
+              decoration: InputDecoration(
+                labelText: 'New Password',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+              obscureText: true,
+            ),
+            SizedBox(height: 12),
+            TextFormField(
+              controller: confirmPasswordController,
+              decoration: InputDecoration(
+                labelText: 'Confirm Password',
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+              ),
+              obscureText: true,
+            ),
+          ],
+        ),
+      ),
+      onConfirmBtnTap: () async {
+        if (passwordController.text.isEmpty) {
+          Navigator.pop(context);
+          CustomAlert.warning(context, 'Please enter a password');
+          return;
+        }
+
+        if (passwordController.text != confirmPasswordController.text) {
+          Navigator.pop(context);
+          CustomAlert.warning(context, 'Passwords do not match');
+          return;
+        }
+
+        Navigator.pop(context);
+        await _updatePasswords(passwordController.text);
+      },
+    );
+  }
+
+  Future<void> _updateEmails(String newEmail) async {
+    setState(() => _isLoading = true);
+    final instructorProvider =
+        Provider.of<InstructorProvider>(context, listen: false);
+    final teacherId = instructorProvider.instructor?.id;
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.apiBaseUrl}Teachers/update-teacher-email'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'teacher_id': teacherId,
+          'email': newEmail,
+        }),
+      );
+
+      if (response.statusCode == 200) {
+        final jsonResponse = json.decode(response.body);
+        instructorProvider.updateEmail(newEmail);
+        CustomAlert.success(context, 'Email updated successfully');
+      } else {
+        throw Exception('Server responded with ${response.statusCode}');
+      }
+    } catch (e) {
+      CustomAlert.error(context, 'Error', e.toString());
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _updatePasswords(String newPassword) async {
+    setState(() => _isLoading = true);
+    final instructorProvider =
+        Provider.of<InstructorProvider>(context, listen: false);
+    final teacherId = instructorProvider.instructor?.id;
+
+    try {
+      final response = await http.post(
+        Uri.parse('${ApiConfig.apiBaseUrl}Teachers/update-teacher-password'),
+        headers: {'Content-Type': 'application/json'},
+        body: json.encode({
+          'teacher_id': teacherId,
+          'password': newPassword,
+        }),
+      );
+
+      if (response.statusCode == 200) {
+        final jsonResponse = json.decode(response.body);
+        instructorProvider.updatePassword(newPassword);
+        CustomAlert.success(context, 'Password updated successfully');
+      } else {
+        throw Exception('Server responded with ${response.statusCode}');
+      }
+    } catch (e) {
+      CustomAlert.error(context, 'Error', e.toString());
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Future<void> _updateProfileImage() async {
+    setState(() => _isLoading = true);
+    try {
+      await Provider.of<InstructorProvider>(context, listen: false)
+          .pickAndUploadImage();
+      CustomAlert.success(context, 'Profile image updated');
+    } catch (e) {
+      CustomAlert.error(context, 'Failed to update image', e.toString());
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
+
+  Widget _buildAvatar(String imageUrl, String name) {
+    if (imageUrl.startsWith('http')) {
+      return CachedNetworkImage(
+        imageUrl: imageUrl,
+        imageBuilder: (context, imageProvider) => CircleAvatar(
+          radius: 50,
+          backgroundColor: Colors.white,
+          child: CircleAvatar(
+            radius: 48,
+            backgroundImage: imageProvider,
+          ),
+        ),
+        placeholder: (context, url) => CircleAvatar(
+          radius: 50,
+          backgroundColor: lightBackground,
+          child: CircularProgressIndicator(color: primaryColor),
+        ),
+        errorWidget: (context, url, error) => _buildInitialsAvatar(name),
+      );
+    } else {
+      return CircleAvatar(
+        radius: 50,
+        backgroundColor: Colors.white,
+        child: CircleAvatar(
+          radius: 48,
+          backgroundImage: FileImage(File(imageUrl)),
+        ),
+      );
+    }
+  }
+
+  Widget _buildInitialsAvatar(String name) {
+    final initials = name.isNotEmpty
+        ? name.split(' ').map((e) => e.isNotEmpty ? e[0] : '').take(2).join()
+        : 'US';
+
+    return CircleAvatar(
+      radius: 50,
+      backgroundColor: primaryColor,
+      child: Text(
+        initials,
+        style: const TextStyle(
+          fontSize: 24,
+          fontWeight: FontWeight.bold,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final instructorProvider = Provider.of<InstructorProvider>(context);
+    final instructor = instructorProvider.instructor;
+    final name = instructor?.name ?? 'User';
+    final email = instructor?.email ?? 'No email';
+    final gender = instructor?.gender ?? 'Not specified';
+    final dob = instructor?.dateOfBirth ?? 'Not specified';
+    final username = instructor?.username ?? 'N/A';
+    final imageUrl = instructor?.image ??
+        'https://ui-avatars.com/api/?name=${Uri.encodeComponent(name)}&background=4FC3F7&color=ffffff';
+    final password = instructor?.password ?? '';
+    final maskedPassword = password.isNotEmpty
+        ? '${password[0]}${'*' * (password.length - 2)}${password[password.length - 1]}'
+        : '';
+
+    return Scaffold(
+      backgroundColor: lightBackground,
+      appBar: AppBar(
+        title: Text('Profile',
+            style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: Colors.white)),
+        backgroundColor: primaryColor,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: Icon(Icons.arrow_back),
+          onPressed: () => Navigator.pop(context),
+        ),
+      ),
+      body: _isLoading
+          ? Center(child: CircularProgressIndicator(color: primaryColor))
+          : SingleChildScrollView(
+              padding: EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  // Profile Header Card
+                  Card(
+                    margin: EdgeInsets.only(bottom: 16),
+                    elevation: 1,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    color: cardBackground,
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Column(
+                        children: [
+                          GestureDetector(
+                            onTap: _updateProfileImage,
+                            child: Stack(
+                              children: [
+                                _buildAvatar(imageUrl, name),
+                                Positioned(
+                                  bottom: 0,
+                                  right: 0,
+                                  child: Container(
+                                    padding: EdgeInsets.all(6),
+                                    decoration: BoxDecoration(
+                                      color: primaryColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: cardBackground,
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.camera_alt,
+                                      size: 18,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          SizedBox(height: 16),
+                          Text(
+                            name,
+                            style: TextStyle(
+                              fontSize: 18,
+                              fontWeight: FontWeight.w600,
+                              color: textPrimary,
+                            ),
+                          ),
+                          SizedBox(height: 4),
+                          Text(
+                            instructorProvider.type ?? 'Instructor',
+                            style: TextStyle(
+                              fontSize: 14,
+                              color: textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ).animate().fadeIn(delay: 100.ms).slideY(
+                        begin: 0.1,
+                        end: 0,
+                        duration: 250.ms,
+                        curve: Curves.easeOutQuad,
+                      ),
+
+                  // Personal Information Card
+                  _buildSectionCard(
+                    title: 'Personal Information',
+                    icon: Bootstrap.person,
+                    children: [
+                      _buildInfoTile(
+                        icon: Bootstrap.person,
+                        title: 'Username',
+                        value: username,
+                        color: primaryColor,
+                      ),
+                      _buildInfoTile(
+                        icon: Bootstrap.gender_male,
+                        title: 'Gender',
+                        value: gender,
+                        color: activeColor,
+                      ),
+                      _buildInfoTile(
+                        icon: Bootstrap.calendar,
+                        title: 'Date of Birth',
+                        value: dob,
+                        color: warningColor,
+                      ),
+                    ],
+                  ),
+
+                  // Account Settings Card
+                  _buildSectionCard(
+                    title: 'Account Settings',
+                    icon: Bootstrap.gear,
+                    children: [
+                      _buildActionTile(
+                        icon: Bootstrap.envelope,
+                        title: 'Email',
+                        value: email,
+                        color: dangerColor,
+                        onTap: () => _showEmailChangeDialog(context, email),
+                      ),
+                      _buildActionTile(
+                        icon: Bootstrap.lock,
+                        title: 'Password',
+                        value: maskedPassword,
+                        color: successColor,
+                        onTap: () => _showPasswordChangeDialog(context),
+                      ),
+                    ],
+                  ),
+
+                  // System Actions Card
+                  _buildSectionCard(
+                    title: 'System Actions',
+                    icon: Bootstrap.gear_wide_connected,
+                    children: [
+                      _buildActionTile(
+                        icon: Bootstrap.sliders,
+                        title: 'Device Settings',
+                        value: 'Access application settings',
+                        color: previousColor,
+                        onTap: () => AppSettings.openAppSettings(),
+                      ),
+                      _buildActionTile(
+                        icon: Bootstrap.box_arrow_right,
+                        title: 'Logout',
+                        value: 'Exit your account',
+                        color: dangerColor,
+                        onTap: _logout,
+                      ),
+                    ],
+                  ),
+
+                  SizedBox(height: 20),
+                  Text(
+                    "LMS Console v1.0",
+                    style: TextStyle(
+                      color: textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+    );
+  }
+
+  Widget _buildSectionCard({
+    required String title,
+    required IconData icon,
+    required List<Widget> children,
+  }) {
+    return Card(
+      margin: EdgeInsets.only(bottom: 16),
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      color: cardBackground,
+      child: Padding(
+        padding: EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  padding: EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: primaryColor.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Icon(
+                    icon,
+                    size: 18,
+                    color: primaryColor,
+                  ),
+                ),
+                SizedBox(width: 12),
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: textPrimary,
+                  ),
+                ),
+              ],
+            ),
+            SizedBox(height: 12),
+            Column(
+              children: children
+                  .map((child) => Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: child,
+                      ))
+                  .toList(),
+            ),
+          ],
+        ),
+      ),
+    ).animate().fadeIn(delay: 100.ms).slideY(
+          begin: 0.1,
+          end: 0,
+          duration: 250.ms,
+          curve: Curves.easeOutQuad,
+        );
+  }
+
+  Widget _buildInfoTile({
+    required IconData icon,
+    required String title,
+    required String value,
+    required Color color,
+  }) {
+    return Container(
+      padding: EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: lightBackground,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: Colors.grey.withOpacity(0.2),
+        ),
+      ),
+      child: Row(
+        children: [
+          Container(
+            padding: EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: color.withOpacity(0.1),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              icon,
+              size: 18,
+              color: color,
+            ),
+          ),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: textSecondary,
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  value,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w500,
+                    color: textPrimary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildActionTile({
+    required IconData icon,
+    required String title,
+    required String value,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: lightBackground,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(
+            color: Colors.grey.withOpacity(0.2),
+          ),
+        ),
+        child: Row(
+          children: [
+            Container(
+              padding: EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: color.withOpacity(0.1),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(
+                icon,
+                size: 18,
+                color: color,
+              ),
+            ),
+            SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: textSecondary,
+                    ),
+                  ),
+                  SizedBox(height: 4),
+                  Text(
+                    value,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              Bootstrap.chevron_right,
+              size: 16,
+              color: textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,801 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_animate/flutter_animate.dart';
+import 'package:http/http.dart' as http;
+import 'package:icons_plus/icons_plus.dart';
+import 'package:lmsv2/api/ApiConfig.dart';
+import 'package:provider/provider.dart';
+
+import '../provider/instructor_provider.dart';
+
+class JuniorTimetableScreen extends StatefulWidget {
+  const JuniorTimetableScreen({super.key});
+  @override
+  State<JuniorTimetableScreen> createState() => _JuniorTimetableScreenState();
+}
+
+class _JuniorTimetableScreenState extends State<JuniorTimetableScreen>
+    with SingleTickerProviderStateMixin {
+  // Color Scheme
+  static const Color primaryColor = Color(0xFF4361EE);
+  static const Color activeColor = Color(0xFF4CC9F0);
+  static const Color previousColor = Color(0xFF6C757D);
+  static const Color lightBackground = Color(0xFFF8F9FA);
+  static const Color textPrimary = Color(0xFF212529);
+  static const Color textSecondary = Color(0xFF6C757D);
+  static const Color successColor = Color(0xFF28A745);
+  static const Color warningColor = Color(0xFFFFC107);
+  static const Color dangerColor = Color(0xFFDC3545);
+  static const Color cardBackground = Colors.white;
+
+  bool isLoading = true;
+  List<DaySchedule> timetableData = [];
+  List<DaySchedule> filteredData = [];
+  TabController? _tabController;
+  TextEditingController searchController = TextEditingController();
+  String searchQuery = "";
+  bool isTableView = true;
+  int _currentTabIndex = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      fetchTimetableData();
+    });
+  }
+
+  Future<void> fetchTimetableData() async {
+    setState(() => isLoading = true);
+
+    final instructorProvider = Provider.of<InstructorProvider>(context, listen: false);
+    final teacherId = instructorProvider.instructor?.id;
+
+    try {
+      final response = await http.get(
+        Uri.parse('${ApiConfig.apiBaseUrl}JuniorLec/full-timetable?jl_id=$teacherId'),
+        headers: {'Content-Type': 'application/json'},
+      );
+
+      if (response.statusCode == 200) {
+        final jsonData = json.decode(response.body);
+        if (jsonData['status'] == 'success') {
+          final List<dynamic> data = jsonData['data'];
+          timetableData = data.map((day) => DaySchedule.fromJson(day)).toList();
+
+          // Initialize tab controller with one extra tab for "All"
+          _tabController = TabController(length: timetableData.length + 1, vsync: this);
+          _tabController?.addListener(() {
+            setState(() => _currentTabIndex = _tabController?.index ?? 0);
+          });
+
+          _filterData();
+          final currentWeekday = DateTime.now().weekday;
+          if (currentWeekday == 6 || currentWeekday == 7) { // Saturday or Sunday
+            _tabController?.index = 0; // All tab
+          } else {
+            final dayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+            final currentDayName = dayNames[currentWeekday - 1];
+            final dayIndex = timetableData.indexWhere((day) => day.day == currentDayName);
+            if (dayIndex != -1) {
+              _tabController?.index = dayIndex + 1; // +1 because first tab is "All"
+            }
+          }
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Failed to load timetable data')),
+          );
+        }
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Error ${response.statusCode}: ${response.reasonPhrase}')),
+        );
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error fetching data: $e')),
+      );
+    } finally {
+      setState(() => isLoading = false);
+    }
+  }
+
+  void _filterData() {
+    if (searchQuery.isEmpty) {
+      filteredData = List.from(timetableData);
+    } else {
+      filteredData = timetableData.map((daySchedule) {
+        final filteredScheduleItems = daySchedule.schedule.where((item) {
+          final query = searchQuery.toLowerCase();
+          return item.coursename.toLowerCase().contains(query) ||
+              item.section.toLowerCase().contains(query) ||
+              item.venue.toLowerCase().contains(query) ||
+              (item.juniorlecturername.toLowerCase().contains(query) && item.juniorlecturername != 'N/A') ||
+              item.day.toLowerCase().contains(query);
+        }).toList();
+
+        return DaySchedule(
+            day: daySchedule.day, schedule: filteredScheduleItems);
+      }).toList();
+    }
+    setState(() {});
+  }
+
+  void _toggleView() {
+    setState(() => isTableView = !isTableView);
+  }
+
+  Future<void> _refreshData() async {
+    await fetchTimetableData();
+  }
+
+  @override
+  void dispose() {
+    _tabController?.dispose();
+    searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: lightBackground,
+      appBar: AppBar(
+        title: const Text('Timetable',
+            style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                color: Colors.white)),
+        backgroundColor: primaryColor,
+        elevation: 0,
+        centerTitle: true,
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back, color: Colors.white),
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        actions: [
+          IconButton(
+            icon: Icon(isTableView ? Icons.view_agenda : Icons.table_chart,
+                color: Colors.white),
+            onPressed: _toggleView,
+            tooltip: isTableView ? 'Switch to Card View' : 'Switch to Table View',
+          ),
+        ],
+        bottom: isLoading || _tabController == null
+            ? null
+            : PreferredSize(
+                preferredSize: const Size.fromHeight(48),
+          child: Container(
+            color: primaryColor,
+            child: TabBar(
+              controller: _tabController,
+              isScrollable: true,
+              labelColor: Colors.white,
+              unselectedLabelColor: Colors.white.withOpacity(0.7),
+              indicatorColor: Colors.white,
+              indicatorWeight: 3,
+                    labelStyle: const TextStyle(
+                        fontWeight: FontWeight.w500, fontSize: 14),
+                    unselectedLabelStyle:
+                        const TextStyle(fontWeight: FontWeight.normal),
+                    tabs: [
+                const Tab(text: 'All'),
+                ...filteredData.map((day) => Tab(text: day.day)).toList(),
+              ],
+            ),
+          ),
+        ),
+      ),
+      body: RefreshIndicator(
+        onRefresh: _refreshData,
+        color: primaryColor,
+        child: isLoading
+            ? _buildSkeletonLoader()
+            : Column(
+                children: [
+                  // Teacher info card
+                  Consumer<InstructorProvider>(
+                    builder: (context, provider, child) {
+                      if (provider.instructor == null)
+                        return const SizedBox.shrink();
+                      return Card(
+                        margin: const EdgeInsets.all(16),
+                        elevation: 1,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        color: cardBackground,
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 60,
+                                height: 60,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: primaryColor.withOpacity(0.2),
+                                  ),
+                                  image: DecorationImage(
+                                    image: NetworkImage(provider
+                                            .instructor?.image ??
+                                        "https://api.dicebear.com/7.x/initials/svg?seed=${provider.instructor?.name}"),
+                                    fit: BoxFit.cover,
+                                  ),
+                        ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              provider.instructor!.name,
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                        color: textPrimary,
+                                      ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '${provider.type ?? "Teacher"} • ${provider.instructor!.session}',
+                              style: TextStyle(
+                                        color: textSecondary,
+                                        fontSize: 13,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                            ],
+                          ),
+                        ),
+                      ).animate().fadeIn(delay: 100.ms).slideY(
+                            begin: 0.1,
+                            end: 0,
+                            duration: 250.ms,
+                            curve: Curves.easeOutQuad,
+                          );
+                    },
+                  ),
+
+                  // Search field
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                  horizontal: 16.0, vertical: 8.0),
+              child: TextField(
+                controller: searchController,
+                decoration: InputDecoration(
+                  hintText: 'Search by course, section, venue...',
+                  hintStyle: TextStyle(color: textSecondary.withOpacity(0.6)),
+                  prefixIcon: Icon(Bootstrap.search, size: 18,
+                      color: textSecondary.withOpacity(0.6)),
+                  suffixIcon: searchQuery.isNotEmpty ? IconButton(
+                    icon: Icon(
+                        Bootstrap.x_circle, size: 18, color: textSecondary),
+                    onPressed: () {
+                      searchController.clear();
+                      setState(() {
+                        searchQuery = "";
+                        _filterData();
+                      });
+                    },
+                  ) : null,
+                  contentPadding: const EdgeInsets.symmetric(
+                      vertical: 12, horizontal: 16),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  filled: true,
+                  fillColor: primaryColor.withOpacity(0.05),
+                ),
+                style: TextStyle(fontSize: 14, color: textPrimary),
+                onChanged: (value) {
+                  setState(() {
+                    searchQuery = value;
+                    _filterData();
+                  });
+                },
+              ),
+            ),
+
+                  // Tab content
+                  Expanded(
+                    child: _tabController == null
+                        ? _buildErrorState()
+                        : TabBarView(
+                            controller: _tabController,
+                            children: [
+                              // "All" tab content
+                              _buildAllDaysView(),
+                              // Individual day tabs
+                              ...filteredData.map((dayData) {
+                                return dayData.schedule.isEmpty
+                                    ? _buildEmptyState(dayData.day)
+                                    : SingleChildScrollView(
+                                        padding: const EdgeInsets.symmetric(
+                                            horizontal: 16),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.stretch,
+                                          children: [
+                                            if (isTableView)
+                                              _buildTableView(dayData)
+                                            else
+                                              _buildCardView(dayData),
+                                          ],
+                                        ),
+                                      );
+                              }).toList(),
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+      ),
+    );
+  }
+
+  Widget _buildAllDaysView() {
+    if (filteredData.isEmpty) {
+      return _buildEmptyState('timetable');
+    }
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        children: [
+          if (isTableView)
+            ...filteredData.map((dayData) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16, bottom: 8),
+                    child: Text(
+                      dayData.day,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w600,
+                        fontSize: 16,
+                        color: primaryColor,
+                      ),
+                    ),
+                  ),
+                  _buildTableView(dayData),
+                ],
+              );
+            }).toList()
+          else
+            ...filteredData.expand((dayData) {
+              return [
+                Padding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 8),
+                  child: Text(
+                    dayData.day,
+                    style: TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 16,
+                      color: primaryColor,
+                    ),
+                  ),
+                ),
+                ...dayData.schedule.map((class_) => _buildClassDetailCard(class_)).toList(),
+              ];
+            }).toList(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTableView(DaySchedule dayData) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 16),
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      color: cardBackground,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          columnSpacing: 20,
+          horizontalMargin: 12,
+          headingRowHeight: 40,
+          dataRowHeight: 40,
+          headingRowColor: MaterialStateProperty.resolveWith<Color>(
+              (states) => primaryColor.withOpacity(0.1)),
+          headingTextStyle: TextStyle(
+            fontWeight: FontWeight.w600,
+            color: primaryColor,
+            fontSize: 12,
+          ),
+          columns: [
+            DataColumn(
+                label: Text('Time',
+                    style: TextStyle(fontSize: 12, color: textPrimary))),
+            DataColumn(
+                label: Text('Course',
+                    style: TextStyle(fontSize: 12, color: textPrimary))),
+            DataColumn(
+                label: Text('Section',
+                    style: TextStyle(fontSize: 12, color: textPrimary))),
+            DataColumn(
+                label: Text('Venue',
+                    style: TextStyle(fontSize: 12, color: textPrimary))),
+          ],
+          rows: dayData.schedule.map((class_) {
+            return DataRow(
+              cells: [
+                DataCell(Text('${class_.start_time} - ${class_.end_time}',
+                    style: TextStyle(fontSize: 11, color: textPrimary))),
+                DataCell(
+                  Tooltip(
+                      message: class_.coursename,
+                      child: Text(class_.description,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: textPrimary))),
+                ),
+                DataCell(Text(class_.section,
+                    style: TextStyle(fontSize: 11, color: textPrimary))),
+                DataCell(Text(class_.venue,
+                    style: TextStyle(fontSize: 11, color: textPrimary))),
+              ],
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCardView(DaySchedule dayData) {
+    return Column(
+      children: dayData.schedule.map((class_) => _buildClassDetailCard(class_)).toList(),
+    );
+  }
+
+  Widget _buildClassDetailCard(ScheduleItem class_) {
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      elevation: 1,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+      ),
+      color: cardBackground,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        class_.coursename,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 16,
+                          color: textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        class_.description,
+                        style: TextStyle(
+                          color: textSecondary,
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: primaryColor.withOpacity(0.1),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: primaryColor.withOpacity(0.3)),
+                  ),
+                  child: Text(
+                    class_.section,
+                    style: TextStyle(
+                      color: primaryColor,
+                      fontWeight: FontWeight.w600,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _buildDetailItem(Bootstrap.clock,
+                    '${class_.start_time} - ${class_.end_time}'),
+                const SizedBox(width: 16),
+                _buildDetailItem(Bootstrap.geo_alt, class_.venue),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: primaryColor.withOpacity(0.05),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Column(
+                children: [
+                  _buildPersonDetail(
+                      Bootstrap.person, 'Instructor', class_.teachername),
+                  if (class_.juniorlecturername != 'N/A')
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: _buildPersonDetail(Bootstrap.person,
+                          'Junior Lecturer', class_.juniorlecturername),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    ).animate().fadeIn(delay: 100.ms).slideY(
+          begin: 0.1,
+          end: 0,
+          duration: 250.ms,
+          curve: Curves.easeOutQuad,
+        );
+  }
+
+  Widget _buildDetailItem(IconData icon, String text) {
+    return Expanded(
+      child: Row(
+        children: [
+          Icon(icon, size: 16, color: primaryColor),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(
+              text,
+              style: TextStyle(
+                fontSize: 13,
+                color: textPrimary,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPersonDetail(IconData icon, String role, String name) {
+    return Row(
+      children: [
+        Icon(icon, size: 16, color: primaryColor),
+        const SizedBox(width: 8),
+        Text(
+          '$role: ',
+          style: TextStyle(
+            fontSize: 13,
+            color: textSecondary,
+            fontWeight: FontWeight.w500,
+          ),
+        ),
+        Text(
+          name,
+          style: TextStyle(
+            fontSize: 13,
+            color: textPrimary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyState(String day) {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Bootstrap.calendar_x,
+            size: 48,
+            color: textSecondary.withOpacity(0.4),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            searchQuery.isEmpty
+                ? 'No classes on $day'
+                : 'No matching classes on $day',
+            style: TextStyle(
+              fontSize: 14,
+              color: textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildErrorState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Bootstrap.exclamation_triangle,
+            size: 48,
+            color: dangerColor,
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Failed to load data',
+            style: TextStyle(
+              fontSize: 16,
+              color: textPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          ElevatedButton(
+            onPressed: _refreshData,
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryColor,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+              ),
+            ),
+            child: const Text(
+              'Retry',
+              style: TextStyle(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSkeletonLoader() {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        children: [
+          // Teacher card skeleton
+          Container(
+            height: 100,
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Row(
+              children: [
+                Container(
+                  width: 60,
+                  height: 60,
+                  margin: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: textSecondary.withOpacity(0.1),
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 150,
+                        height: 20,
+                        color: textSecondary.withOpacity(0.1),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        width: 200,
+                        height: 16,
+                        color: textSecondary.withOpacity(0.1),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          // Search bar skeleton
+          Container(
+            height: 50,
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+
+          // Day tabs skeleton
+          Container(
+            height: 40,
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+            ),
+          ),
+
+          // Table skeleton
+          ...List.generate(
+              3,
+              (index) => Container(
+                    height: 120,
+                    margin: const EdgeInsets.only(bottom: 16),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  )),
+        ],
+      ),
+    );
+  }
+}
+
+// Data models remain unchanged
+class DaySchedule {
+  final String day;
+  final List<ScheduleItem> schedule;
+
+  DaySchedule({required this.day, required this.schedule});
+
+  factory DaySchedule.fromJson(Map<String, dynamic> json) {
+    return DaySchedule(
+      day: json['day'] as String,
+      schedule: (json['schedule'] as List)
+          .map((item) => ScheduleItem.fromJson(item as Map<String, dynamic>))
+          .toList(),
+    );
+  }
+}
+
+class ScheduleItem {
+  final String day;
+  final String coursename;
+  final String description;
+  final String teachername;
+  final String juniorlecturername;
+  final String section;
+  final String venue;
+  final String start_time;
+  final String end_time;
+
+  ScheduleItem({
+    required this.day,
+    required this.coursename,
+    required this.description,
+    required this.teachername,
+    required this.juniorlecturername,
+    required this.section,
+    required this.venue,
+    required this.start_time,
+    required this.end_time,
+  });
+
+  factory ScheduleItem.fromJson(Map<String, dynamic> json) {
+    return ScheduleItem(
+      day: json['day'] as String,
+      coursename: json['coursename'] as String,
+      description: json['description'] as String,
+      teachername: json['teachername'] as String,
+      juniorlecturername: json['juniorlecturername'] as String,
+      section: json['section'] as String,
+      venue: json['venue'] as String,
+      start_time: json['start_time'] as String,
+      end_time: json['end_time'] as String,
+    );
+  }
+}
